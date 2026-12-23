@@ -182,3 +182,39 @@ def test_exports(api):
     )
     print("VALIDATION", counts, closed)
     assert closed == 4
+
+
+def test_sandbox(api, monkeypatch):
+    monkeypatch.setenv("DEMO_ENABLED", "true")
+    token = api.post("/demo/session").json()["token"]
+    api.headers["Authorization"] = "Bearer " + token
+    send(api, member())
+    assert lookup(api)["member_key"] == "a"
+    api.headers["Authorization"] = "Bearer " + api.post("/demo/session").json()["token"]
+    assert api.get("/admin/status").json()["counts"]["members"] == 0
+    from main import db
+
+    with db() as c:
+        c.execute("update sessions set expires=now()")
+    assert api.get("/admin/status").status_code == 401
+    assert api.post("/demo/session").status_code == 200
+
+
+def test_redaction(api, capsys):
+    secret = "private-test-name"
+    assert secret not in api.post("/members/lookup", json={"member_key": [secret]}).text
+    send(api, member(first_name=secret))
+    assert secret not in capsys.readouterr().out
+
+
+def test_order_independence():
+    events = []
+    for row in (
+        member(),
+        member(contact_prefs=None),
+        member(last_contact_at="2026-10-01T12:00:00+01:00"),
+    ):
+        d = normalize("members", row, "2026-12-13")
+        events.append((digest(d), "members", d))
+    assert project(events) == project(events[::-1])
+    assert not project(events)["contactable"]
