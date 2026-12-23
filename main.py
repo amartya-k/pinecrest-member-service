@@ -145,3 +145,101 @@ def ingest(kind: Literal["members", "claims"], batch: Batch, t=Depends(tenant)):
             (t, Jsonb(summary)),
         )
     return summary
+
+
+class Search(BaseModel):
+    care_manager: str | None = None
+    preferred_language: str | None = None
+    risk_level: str | None = None
+    gap: str | None = None
+    contactable: bool | None = None
+    limit: int = Field(50, ge=1, le=200)
+    offset: int = Field(0, ge=0)
+
+
+class Worklist(Search):
+    care_manager: str = Field(min_length=1)
+
+
+def query(t, q, work=False):
+    filters = ["tenant=%s"]
+    args = [t]
+    for field in ("care_manager", "preferred_language", "risk_level", "contactable"):
+        value = getattr(q, field)
+        if value is not None:
+            filters.append(f"doc->>'{field}'=%s")
+            args.append(str(value).lower() if isinstance(value, bool) else value)
+    if q.gap:
+        filters.append("(doc->'open_gaps') ? %s")
+        args.append(q.gap)
+    order = "id"
+    if work:
+        filters.extend(
+            ["doc->>'contactable'='true'", "jsonb_array_length(doc->'open_gaps')>0"]
+        )
+        order = """CASE doc->>'risk_level' WHEN 'Very High' THEN 0 WHEN 'High' THEN 1 WHEN 'Moderate' THEN 2 ELSE 3 END,
+  jsonb_array_length(doc->'open_gaps') DESC, doc->>'last_contact_at' ASC NULLS FIRST,id"""
+    with db() as c:
+        rows = c.execute(
+            f"SELECT doc FROM members WHERE {' AND '.join(filters)} ORDER BY {order} LIMIT %s OFFSET %s",
+            [*args, q.limit + 1, q.offset],
+        ).fetchall()
+    return dict(
+        data=[row[0] for row in rows[: q.limit]],
+        next_offset=q.offset + q.limit if len(rows) > q.limit else None,
+        outreach_authorized=False,
+    )
+
+
+@app.post("/members/search")
+def search(q: Search, t=Depends(tenant)):
+    return query(t, q)
+
+
+@app.post("/worklist")
+def worklist(q: Worklist, t=Depends(tenant)):
+    return query(t, q, True)
+
+
+@app.post("/members/audit")
+def audit(member_key: str = Body(embed=True), t=Depends(tenant)):
+    with db() as c:
+        return [
+            dict(event=h, kind=k, recorded=stamp, winner=winner)
+            for h, k, stamp, winner in c.execute(
+                """SELECT e.hash,e.kind,e.recorded,coalesce(e.hash=m.doc->>'winning_event',false) FROM events e LEFT JOIN members m USING(tenant,id) WHERE e.tenant=%s AND e.id=%s ORDER BY recorded,hash""",
+                (t, member_key),
+            )
+        ]
+
+
+@app.get("/admin/status")
+def status(t=Depends(tenant)):
+    with db() as c:
+        counts = c.execute(
+            """SELECT (SELECT count(*) FROM members WHERE tenant=%s),
+  (SELECT count(*) FROM events WHERE tenant=%s AND kind='members'),
+  (SELECT count(*) FROM events WHERE tenant=%s AND kind='claims'),
+  (SELECT count(*) FROM rejects WHERE tenant=%s),
+  (SELECT count(*) FROM members WHERE tenant=%s AND doc->>'contactable'='true')""",
+            (t,) * 5,
+        ).fetchone()
+        run = c.execute(
+            "SELECT stamp,summary FROM runs WHERE tenant=%s", (t,)
+        ).fetchone()
+    return dict(
+        counts=dict(
+            zip(
+                ["members", "member_events", "claims", "dead_letters", "contactable"],
+                counts,
+            )
+        ),
+        last_run=run and run[0],
+        summary=run and run[1],
+        outreach_authorized=False,
+    )
+
+
+@app.get("/metrics", response_class=PlainTextResponse)
+def metrics(t=Depends(tenant)):
+    return "".join(f"pinecrest_{k} {v}\n" for k, v in status(t)["counts"].items())

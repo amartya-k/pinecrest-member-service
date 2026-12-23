@@ -117,3 +117,68 @@ def test_safety(api, bad):
 def test_invalid(api):
     assert send(api, {}, member(last_contact_at="yesterday"), member())["rejected"] == 2
     assert lookup(api)["member_key"] == "a"
+
+
+def test_queue(api):
+    send(
+        api,
+        member("c"),
+        member("b"),
+        member("low", risk_level="Low"),
+        member("x", open_gaps=[]),
+        member("off", contact_prefs=None),
+        member("y", care_manager="Y"),
+        member("urgent", risk_level="Very High"),
+        member("a", open_gaps=["A"]),
+    )
+
+    def page(offset):
+        return api.post(
+            "/worklist", json={"care_manager": "M", "limit": 2, "offset": offset}
+        ).json()
+
+    assert [m["member_key"] for i in [0, 2, 4] for m in page(i)["data"]] == [
+        "urgent",
+        "b",
+        "c",
+        "a",
+        "low",
+    ]
+    assert page(4)["next_offset"] is None
+    assert api.post("/members/audit", json={"member_key": "a"}).json()[0]["winner"]
+    assert "pinecrest_members 8" in api.get("/metrics").text
+    assert api.get("/readyz").status_code == api.get("/healthz").status_code == 200
+
+
+def test_exports(api):
+    if not os.getenv("EXPORT_DIR"):
+        pytest.skip("set EXPORT_DIR for private fixture validation")
+    root = Path(os.environ["EXPORT_DIR"])
+    files = [root / "recent_claims.json", *sorted(root.glob("members_page_*.json"))]
+
+    def load(files):
+        for path in files:
+            kind = "claims" if path.name.startswith("recent") else "members"
+            result = api.post(
+                "/ingest/" + kind, json=json.loads(path.read_text())
+            ).json()
+            assert result["rejected"] == 0
+        return api.get("/admin/status").json()["counts"]
+
+    counts = load(files)
+    assert counts == load(reversed(files))
+    assert counts["members"] == 112 and counts["claims"] == 8
+    all_rows = api.post("/members/search", json={"limit": 150}).json()["data"]
+    assert sum(m["contact_prefs"]["do_not_contact"] for m in all_rows) == 18
+    assert all(
+        not m["contactable"] for m in all_rows if m["contact_prefs"]["do_not_contact"]
+    )
+    assert sum(m["last_contact_at"] is None for m in all_rows) == 21
+    raw = {
+        m["member_key"]: m for p in files[1:] for m in json.loads(p.read_text())["data"]
+    }
+    closed = sum(
+        len(raw[m["member_key"]]["open_gaps"]) - len(m["open_gaps"]) for m in all_rows
+    )
+    print("VALIDATION", counts, closed)
+    assert closed == 4
