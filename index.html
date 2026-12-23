@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pinecrest • Member service</title>
+<style>
+body{margin:10vh auto;padding:0 6%;max-width:700px;font:17px/1.6 system-ui;color:#163539;background:#f7faf8}
+h1{font-size:clamp(32px,6vw,52px);letter-spacing:-.05em;line-height:1.1;margin:16px 0}
+small{font-weight:bold;letter-spacing:.15em;color:#00685d}a{color:#00685d;margin-right:15px}button{cursor:pointer;font:inherit;font-weight:600;border:0;border-radius:8px;padding:12px 18px;background:#00685d;color:white}
+section{margin:30px 0;padding:24px;background:white;border:1px solid #d6e4de;border-radius:14px}output{display:block;margin-top:15px}button:disabled{opacity:.6}
+</style>
+<small>PINECREST &nbsp; / &nbsp; DATA PLATFORM</small>
+<h1>Member service</h1>
+<p>Test a synthetic import in an isolated 30-minute session. No calls or messages are sent.</p>
+<section><button id="run">Run replay check</button><output id="result" aria-live="polite">The check imports a claim before a member, repeats both, then verifies the remaining gap and worklist.</output></section>
+<a href="/docs">API docs</a><a href="/healthz">Health</a><a href="/readyz">Readiness</a>
+<script>
+const button=document.querySelector('button'),result=document.querySelector('output');
+button.onclick=async()=>{
+ button.disabled=true;result.textContent='Checking service…';
+ const headers={'Content-Type':'application/json'};
+ async function call(path,body){
+  const res=await fetch(path,{method:body?'POST':'GET',headers,body:JSON.stringify(body)});
+  if(!res.ok)throw Error(path+' returned '+res.status);
+  return res.json()
+ }
+ try{
+  headers.Authorization='Bearer '+(await call('/demo/session',{})).token;
+  const member_key='sample',care_manager='Team';
+  for(let i=0;i<2;i++){
+   await call('/ingest/claims',{data:[{member_key,service_date:'2026-12-15',received_date:'2026-12-16',code:'A',note:'closes_gap'}]});
+   await call('/ingest/members',{snapshot_date:'2026-12-13',data:[{member_key,care_manager,risk_level:'High',phone:'555-0100',open_gaps:['A','B'],contact_prefs:{phone:true,do_not_contact:false}}]});
+  }
+  const {counts,last_run,summary}=await call('/admin/status');
+  const m=await call('/members/lookup',{member_key});
+  const q=await call('/worklist',{care_manager});
+  if(counts.members!==1||counts.claims!==1||summary.replayed!==1||m.open_gaps.join()!=='B'||q.data.length!==1)throw Error('Unexpected merge result');
+  result.textContent='Passed · 1 member · 1 claim · 1 remaining gap · 0 duplicate records. Last import '+new Date(last_run).toUTCString();
+ }catch(e){result.textContent='Check failed. '+e.message}
+ finally{button.disabled=false}
+}
+</script></html>

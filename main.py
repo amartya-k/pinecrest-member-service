@@ -306,3 +306,10 @@ def status(t=Depends(tenant)):
 @app.get("/metrics", response_class=PlainTextResponse)
 def metrics(t=Depends(tenant)):
     return "".join(f"pinecrest_{k} {v}\n" for k, v in status(t)["counts"].items())
+
+
+@app.get("/", include_in_schema=False)
+def home():
+    from fastapi.responses import FileResponse
+
+    return FileResponse("index.html")
