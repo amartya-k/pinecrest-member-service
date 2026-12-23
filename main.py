@@ -313,3 +313,43 @@ def home():
     from fastapi.responses import FileResponse
 
     return FileResponse("index.html")
+
+
+@app.post("/exports/quillon/sms", response_class=JSONResponse)
+def quillon_sms(t=Depends(tenant)):
+    """Download a fresh internal review file. No vendor transmission or sending."""
+    from sms import export_rows
+    from datetime import datetime, UTC
+
+    started = datetime.now(UTC)
+
+    with db() as c:
+        rows, excluded = export_rows(
+            c.execute(
+                """
+          SELECT doc->>'phone', doc->'contact_prefs', doc->>'deceased_date',
+                 jsonb_array_length(doc->'open_gaps') > 0, doc->>'preferred_language'
+          FROM members WHERE tenant=%s ORDER BY id
+        """,
+                (t,),
+            )
+        )
+    print(
+        json.dumps(
+            dict(
+                event="quillon_review",
+                run_time=started.isoformat(),
+                row_count=len(rows),
+                exclusions=excluded,
+            )
+        ),
+        flush=True,
+    )
+    return JSONResponse(
+        rows,
+        headers={
+            "Content-Disposition": 'attachment; filename="quillon-review.json"',
+            "X-Release-Status": "internal-review-only",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
