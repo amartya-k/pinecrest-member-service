@@ -88,3 +88,15 @@ Production needs identity-provider sessions, least-privilege roles, durable quar
 ## AI usage
 
 ChatGPT helped draft stakeholder questions and the initial design. Codex implemented the service, tests, deployment and documentation. The initial AI plan used last_contact_at as the entire member version. Checking metadata showed that it tracks outreach only, and 21 rows had no timestamp. The implementation uses snapshot_date for the member version and normalizes outreach separately. The candidate provided the assessment materials, conducted the stakeholder exchange with AI assistance and approved deployment. Codex performed implementation and automated verification.
+
+## Quillon SMS export
+
+On the [deployed API](https://pinecrest-member-service-5l9k.onrender.com/docs#/default/quillon_sms_exports_quillon_sms_post), create a demo session, authorize, import member pages and claims, and execute **POST /exports/quillon/sms**. Empty sessions produce an empty array. The response is a no-store JSON attachment for internal review. No public file URL, vendor integration or SMS dispatch exists.
+
+For an isolated check with no uploaded files, run `python check_sms.py https://pinecrest-member-service-5l9k.onrender.com`. Only synthetic data is supported.
+
+Each run reads one consistent tenant snapshot, ordered by internal member key. Each member with remaining gaps, explicit SMS permission, explicit global clearance, no death indication and a valid US-format destination contributes one row. Voice permission is independent. Shared numbers may repeat for distinct members and must be reviewed for household privacy and duplicate messaging. Replay never adds another row for the same member.
+
+Only phone (US numbering plan normalized to E.164, no deliverability guarantee), language (es for Spanish, otherwise en by assumption), and template_code (GENERIC_REMINDER) leave the endpoint. No clinical codes or member identifiers. Aggregate run logs include UTC time, row count and one exclusion reason per excluded member. Local fixture checks produced 33 rows including 16 Spanish after claims.
+
+Before handoff, verify fresh consent, destination ownership, language fallback and vendor format. Require Marcus Iyer's approval of the exact file before any transfer. Discard obsolete copies, rerun after merges and repeat review. Revert the export commits to disable generation without touching member data. A rollback cannot recall a released file.
